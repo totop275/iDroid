@@ -877,13 +877,22 @@ void free_msg_storage(Msg* m) {
 // dispositions. Nothing the guest sends can abort the process: sizes that do not fit
 // give MACH_SEND_NO_BUFFER, addresses outside the guest MACH_SEND_INVALID_MEMORY.
 uint64_t build_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t local, uint32_t id,
-                   Msg** out, DeallocList* deallocs) {
+                   Msg** out, DeallocList* deallocs, bool kernel = false) {
   if (size < 24) return MACH_SEND_MSG_TOO_SMALL;
   Msg* m = static_cast<Msg*>(shm::try_alloc(sizeof(Msg)));
   if (!m) return MACH_SEND_NO_BUFFER;
   auto fail = [&](uint64_t err) {
     free_msg_storage(m);  // (the names it holds are not rights yet)
     return err;
+  };
+  // A message of the kernel's own (a MIG reply) points at kernel memory, not the guest's.
+  auto ok_range = [&](uint64_t a, uint64_t n) { return kernel || vm::range_in_guest(a, n); };
+  auto rd = [&](void* dst, uint64_t src, size_t n) {
+    if (kernel) {
+      memcpy(dst, reinterpret_cast<const void*>(src), n);
+      return true;
+    }
+    return guest_read(dst, src, n);
   };
   m->bits = bits & 0x80000000u;
   m->id = id;
@@ -927,10 +936,10 @@ uint64_t build_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t lo
         d.copy = p[9];
         d.size = sz;
         if (sz) {
-          if (!vm::range_in_guest(addr, sz)) return fail(MACH_SEND_INVALID_MEMORY);
+          if (!ok_range(addr, sz)) return fail(MACH_SEND_INVALID_MEMORY);
           d.data = static_cast<uint8_t*>(shm::try_alloc(sz));
           if (!d.data) return fail(MACH_SEND_NO_BUFFER);
-          if (!guest_read(d.data, addr, sz)) return fail(MACH_SEND_INVALID_MEMORY);
+          if (!rd(d.data, addr, sz)) return fail(MACH_SEND_INVALID_MEMORY);
           if (d.dealloc) {
             if (deallocs) deallocs->add(addr, sz);
             else vm::deallocate(addr, sz);
@@ -944,7 +953,7 @@ uint64_t build_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t lo
         memcpy(&cnt, p + 12, 4);
         d.dealloc = p[8];
         if (cnt) {
-          if (cnt > (1u << 24) || !vm::range_in_guest(addr, cnt * 4ull)) return fail(MACH_SEND_INVALID_MEMORY);
+          if (cnt > (1u << 24) || !ok_range(addr, cnt * 4ull)) return fail(MACH_SEND_INVALID_MEMORY);
           d.ports = static_cast<uint32_t*>(shm::try_alloc(cnt * 4ull));
           d.rights = static_cast<uint8_t*>(shm::try_alloc(cnt));
           if (!d.ports || !d.rights) {
@@ -954,7 +963,7 @@ uint64_t build_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t lo
             d.rights = nullptr;
             return fail(MACH_SEND_NO_BUFFER);
           }
-          if (!guest_read(d.ports, addr, cnt * 4ull)) return fail(MACH_SEND_INVALID_MEMORY);
+          if (!rd(d.ports, addr, cnt * 4ull)) return fail(MACH_SEND_INVALID_MEMORY);
           memset(d.rights, p[10], cnt);  // the disposition, until the names are resolved
           d.count = cnt;
           if (d.dealloc) {
@@ -1051,9 +1060,9 @@ uint64_t resolve_rights(Msg* m) {
 
 // Both halves at once (g->lock held), for small messages and the kernel's own.
 uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t local, uint32_t id,
-                    Msg** out, DeallocList* deallocs = nullptr) {
+                    Msg** out, DeallocList* deallocs = nullptr, bool kernel = false) {
   Msg* m;
-  uint64_t err = build_msg(buf, size, bits, local, id, &m, deallocs);
+  uint64_t err = build_msg(buf, size, bits, local, id, &m, deallocs, kernel);
   if (err) return err;
   err = resolve_rights(m);
   if (err) return err;
@@ -2120,7 +2129,7 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   if (!copyin(dest_name, dest_disposition, &dest_id, &right) || !dest_id || dest_id == kDead)
     return MACH_SEND_INVALID_DEST;
   Msg* m;
-  uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m);
+  uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m, nullptr, true);
   if (r) return r;
   m->sender_pid = 0;
   m->sender_uid = m->sender_gid = 0;
