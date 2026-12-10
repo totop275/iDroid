@@ -51,10 +51,49 @@ final class LogShare {
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c) + "\n" + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
+            text(out, "processes.txt", processes());
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         }
         return zip;
+    }
+
+    /** This app's processes (iOS's are ikernel processes of it): pid, state, wait channel, age, name. */
+    static String processes() {
+        StringBuilder s = new StringBuilder();
+        try {
+            Process p = new ProcessBuilder("ps", "-o", "pid=,stat=,wchan=,etime=,args=", "-u",
+                    String.valueOf(android.os.Process.myUid())).redirectErrorStream(true).start();
+            try (InputStream in = p.getInputStream()) {
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0; ) s.append(new String(buf, 0, n, "UTF-8"));
+            } finally {
+                p.destroy();
+            }
+        } catch (IOException e) {
+            s.append("ps did not run: ").append(e).append('\n');
+        }
+        return s.toString();
+    }
+
+    /**
+     * Asks the iOS processes that matter for the widgets (what shows them, what renders them)
+     * to log where each of their threads is (kill -30, see docs/development.md); the frames
+     * go to ikernel.log. Each takes a few seconds. Returns how many were asked.
+     */
+    static int dumpStacks() {
+        int n = 0;
+        for (String line : processes().split("\n")) {
+            line = line.trim();
+            if (!line.matches("(?i).*(widget|chronod|extensionkit|runningboard|weather|calendar).*")) continue;
+            int sp = line.indexOf(' ');
+            if (sp <= 0) continue;
+            try {
+                android.os.Process.sendSignal(Integer.parseInt(line.substring(0, sp)), 30);
+                n++;
+            } catch (RuntimeException ignored) { }
+        }
+        return n;
     }
 
     /** The share sheet, for an archive collect made. */

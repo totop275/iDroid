@@ -162,6 +162,14 @@ public final class SettingsActivity extends Activity {
                     else try (java.io.FileWriter w = new java.io.FileWriter(args)) { w.write("--log\nmissing\n"); } catch (IOException ignored) { }
                     render();
                 });
+        row(g, getString(R.string.settings_stacks), getString(R.string.settings_stacks_detail), v -> {
+            final android.content.Context app = getApplicationContext();
+            new Thread(() -> {
+                int n = LogShare.dumpStacks();
+                runOnUiThread(() -> android.widget.Toast.makeText(app, getString(R.string.stacks_done, n),
+                        android.widget.Toast.LENGTH_LONG).show());
+            }, "stacks").start();
+        });
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
