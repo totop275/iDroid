@@ -103,9 +103,17 @@ jobs:
         run: scripts/gpu-sources.sh
       - name: Speaker driver, IPA installer, DNS bridge
         run: |
-          scripts/build-audio.sh
-          scripts/build-installer.sh
-          scripts/build-dns.sh
+          # Each part on its own: one that fails is named, with its first errors as annotations
+          # (readable without opening the log), and the others still build.
+          rc=0
+          for p in audio installer dns; do
+            if ! scripts/build-$p.sh > "build-$p.log" 2>&1; then
+              rc=1
+              echo "::error title=build-$p failed::$(grep -m6 -E 'error|Error|fatal|not found|No such' "build-$p.log" | tr '\n' '|' | cut -c1-900)"
+              tail -n 25 "build-$p.log"
+            fi
+          done
+          exit $rc
       - name: Metal bundle
         run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
       - name: Pack
