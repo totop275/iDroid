@@ -233,6 +233,16 @@ jobs:
             scripts/build-gpu.sh host
           fi
 
+      - name: Log upload token (from the secret, not the repository)
+        env:
+          LOG_UPLOAD_TOKEN: ${{ secrets.LOG_UPLOAD_TOKEN }}
+        run: |
+          if [ -n "$LOG_UPLOAD_TOKEN" ]; then
+            sed -i "s/@LOG_UPLOAD_TOKEN@/$LOG_UPLOAD_TOKEN/" app/src/dev/idroid/panel/LogUpload.java
+          else
+            echo "::warning::no LOG_UPLOAD_TOKEN secret: the app's send-logs will be refused"
+          fi
+
       - name: ikernel
         run: scripts/build.sh
 
