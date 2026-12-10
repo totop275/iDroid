@@ -142,8 +142,17 @@ public final class SettingsActivity extends Activity {
         if (checking) updateDetail.setText(R.string.update_checking);
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
-        logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
+        logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs(false));
+        row(g, getString(R.string.settings_logs_send), getString(R.string.settings_logs_send_detail), v -> shareLogs(true));
         if (collecting) logsDetail.setText(R.string.logs_collecting);
+        // GPU drawing on or off, from the next boot of iOS (a file no-gpu beside the root: Gpu.start).
+        final java.io.File noGpu = new java.io.File(Kernel.home(this), "no-gpu");
+        row(g, getString(R.string.settings_gpu),
+                getString(noGpu.exists() ? R.string.settings_gpu_off : R.string.settings_gpu_on), v -> {
+                    if (noGpu.exists()) noGpu.delete();
+                    else try { noGpu.createNewFile(); } catch (IOException ignored) { }
+                    render();
+                });
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
@@ -256,7 +265,7 @@ public final class SettingsActivity extends Activity {
 
     /** A new issue on GitHub, its text started with this device's facts. */
     /** The logs in an archive (LogShare), made on a thread of its own, then the share sheet. */
-    private void shareLogs() {
+    private void shareLogs(boolean upload) {
         if (collecting) return;
         collecting = true;
         if (logsDetail != null) {
@@ -266,22 +275,24 @@ public final class SettingsActivity extends Activity {
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {
             java.io.File zip = null;
-            String error = null;
+            String error = null, sent = null;
             try {
                 zip = LogShare.collect(app);
+                if (upload) sent = LogUpload.send(zip);
             } catch (IOException | RuntimeException e) {
                 error = String.valueOf(e.getMessage());
             }
             final java.io.File z = zip;
-            final String err = error;
+            final String err = error, id = sent;
             runOnUiThread(() -> {
                 collecting = false;
                 if (isFinishing() || isDestroyed()) return;
                 if (logsDetail != null) {
-                    logsDetail.setText(z != null ? getString(R.string.settings_logs_detail) : getString(R.string.logs_failed, err));
-                    logsDetail.setTextColor(z != null ? GREY : RED);
+                    logsDetail.setText(err != null ? getString(R.string.logs_failed, err)
+                            : id != null ? getString(R.string.logs_sent, id) : getString(R.string.settings_logs_detail));
+                    logsDetail.setTextColor(err != null ? RED : id != null ? GREEN : GREY);
                 }
-                if (z != null) LogShare.share(this, z);
+                if (z != null && !upload) LogShare.share(this, z);
             });
         }, "logs").start();
     }

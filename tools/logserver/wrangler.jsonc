@@ -1,0 +1,6 @@
+{
+  "name": "idroid-logs",
+  "main": "worker.js",
+  "compatibility_date": "2026-01-01",
+  "kv_namespaces": [{ "binding": "LOGS", "id": "c5b85a06c8a3436f97a183d4f80df529" }]
+}

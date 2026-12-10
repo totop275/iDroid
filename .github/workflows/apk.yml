@@ -26,6 +26,9 @@ permissions:
 
 jobs:
   build:
+    # The `xcode-27` runner is the project's own: a fork has none and would wait for it (the
+    # fork's build is build.yml).
+    if: github.repository == 'tiann/iDroid'
     runs-on: xcode-27
     timeout-minutes: 120
     env:
