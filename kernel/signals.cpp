@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <cstdlib>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
@@ -41,6 +42,8 @@ namespace {
 // Host-TLS mirror of this thread's ThreadHost so idroid_enter_guest_regs can load
 // ThreadHost* into TPIDR_EL0 even when called from a regular host pthread stack.
 thread_local ThreadHost* g_tls_th = nullptr;
+// Set while the kernel copies to or from guest memory: a fault then comes back as an error.
+thread_local sigjmp_buf* g_tls_recover = nullptr;
 }  // namespace
 
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
@@ -570,6 +573,32 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
   call_leave(th, uc);
 }
 
+bool guest_read(void* dst, uint64_t src, size_t n) {
+  sigjmp_buf jb;
+  sigjmp_buf* outer = g_tls_recover;
+  if (sigsetjmp(jb, 0)) {
+    g_tls_recover = outer;
+    return false;
+  }
+  g_tls_recover = &jb;
+  memcpy(dst, reinterpret_cast<const void*>(src), n);
+  g_tls_recover = outer;
+  return true;
+}
+
+bool guest_write(uint64_t dst, const void* src, size_t n) {
+  sigjmp_buf jb;
+  sigjmp_buf* outer = g_tls_recover;
+  if (sigsetjmp(jb, 0)) {
+    g_tls_recover = outer;
+    return false;
+  }
+  g_tls_recover = &jb;
+  memcpy(reinterpret_cast<void*>(dst), src, n);
+  g_tls_recover = outer;
+  return true;
+}
+
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   auto* uc = static_cast<ucontext_t*>(ctx);
   uint64_t pc = uc->uc_mcontext.pc;
@@ -591,6 +620,10 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   if (sig == SIGSEGV && si->si_code == SEGV_ACCERR &&
       pc != reinterpret_cast<uint64_t>(si->si_addr) &&
       memobj::on_write_fault(reinterpret_cast<uint64_t>(si->si_addr))) return;
+  if (!vm::in_guest(pc) && (sig == SIGSEGV || sig == SIGBUS) && g_tls_recover) {
+    // The kernel's own copy from or to a bad guest address (guest_read / guest_write).
+    siglongjmp(*g_tls_recover, 1);
+  }
   if (!vm::in_guest(pc)) {
     // A fault in the kernel itself: report and die with the default action.
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
