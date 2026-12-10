@@ -56,6 +56,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private final Object lock = new Object();
     private Bitmap frame;              // guarded by lock
+    private Bitmap spare;              // the link's reader thread only: the frame being written
     private boolean surfaceReady;      // guarded by lock
     private volatile boolean panelOn = true;
     private boolean connected;
@@ -66,6 +67,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private long readyAt, framesAtReady, framesSeen, lastFrameAt, firstFrameAt;
     private long linkFrames;           // guarded by lock: the ones the link brought
     private final RectF screen = new RectF();
+    // The panel's rectangle again, readable without the lock: touches are sent from the main
+    // thread, and the lock is held while a frame is drawn (which can wait for the display).
+    private volatile float scrLeft, scrTop, scrWidth = 1f, scrHeight = 1f;
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
@@ -75,7 +79,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private final BootAnimation animation = new BootAnimation();
     private long downSince = SystemClock.uptimeMillis();  // guarded by lock; when iOS was last seen missing
-    private long splashStart;          // guarded by lock; when the animation began, 0 while it is not shown
+    private volatile long splashStart;  // written under lock, readable without it; when the animation began, 0 while it is not shown
     private long splashFade;           // guarded by lock; when it began to fade into the picture, or 0
     private boolean ticking;           // main thread: a frame callback is pending
     private final Choreographer.FrameCallback tick = nanos -> {
@@ -143,6 +147,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         float left = (width - w) / 2, top = (height - h) / 2;
         synchronized (lock) {
             screen.set(left, top, left + w, top + h);
+            scrLeft = left;
+            scrTop = top;
+            scrWidth = w;
+            scrHeight = h;
         }
         placeLayer();
     }
@@ -271,14 +279,22 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     public void onFrame(int width, int height, ByteBuffer pixels) {
         boolean resized = false;
+        // The picture is copied (about 12 MB) outside the lock, into the bitmap that is not on
+        // show, and the two swap: the lock is what touches and drawing wait on.
+        Bitmap shown;
         synchronized (lock) {
-            if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
-                frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                resized = true;
-            }
-            frame.copyPixelsFromBuffer(pixels);
+            shown = frame;
+        }
+        Bitmap target = spare;
+        if (target == null || target.getWidth() != width || target.getHeight() != height)
+            target = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        target.copyPixelsFromBuffer(pixels);
+        synchronized (lock) {
+            resized = frame == null || frame.getWidth() != width || frame.getHeight() != height;
+            frame = target;
             ++linkFrames;
         }
+        spare = shown;
         if (resized) layoutScreen(getWidth(), getHeight());
         draw();
     }
@@ -379,10 +395,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private void send(long nanos, int finger, int phase, float px, float py) {
         float x, y;
-        synchronized (lock) {
-            x = (px - screen.left) / screen.width();
-            y = (py - screen.top) / screen.height();
-        }
+        x = (px - scrLeft) / scrWidth;
+        y = (py - scrTop) / scrHeight;
         link.touch(nanos, finger, phase, Math.max(0f, Math.min(1f, x)), Math.max(0f, Math.min(1f, y)));
     }
 
@@ -424,10 +438,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** The finger moved: as far from the panel's left edge as it is from the edge it came in at. */
     void backMove(float touchX, float touchY) {
         if (!backHeld() || backEnding) return;
-        float x;
-        synchronized (lock) {
-            x = (touchX - screen.left) / screen.width();
-        }
+        float x = (touchX - scrLeft) / scrWidth;
         backX = Math.max(0f, Math.min(1f, x));
         backY = panelY(touchY);
         link.touch(0, backFinger, PanelLink.MOVE, backX, backY);
@@ -473,22 +484,22 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private float panelY(float py) {
-        synchronized (lock) {
-            return Math.max(0f, Math.min(1f, (py - screen.top) / screen.height()));
-        }
+        return Math.max(0f, Math.min(1f, (py - scrTop) / scrHeight));
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return false;
         int action = e.getActionMasked();
-        synchronized (lock) {
-            if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show
-                if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
-                    splashFade = SystemClock.uptimeMillis();  // iOS is up: one cuts the story short
-                    post(this::keepMoving);
+        if (splashStart != 0) {  // (read without the lock: the common case is no animation)
+            synchronized (lock) {
+                if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show
+                    if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
+                        splashFade = SystemClock.uptimeMillis();  // iOS is up: one cuts the story short
+                        post(this::keepMoving);
+                    }
+                    return true;
                 }
-                return true;
             }
         }
         // A dark panel (a phone left with its lock screen): the touch that finds it so is the
