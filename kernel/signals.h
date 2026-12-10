@@ -92,6 +92,7 @@ void install_signal_handlers();
 bool guest_read(void* dst, uint64_t src, size_t n);
 // The same into guest memory.
 bool guest_write(uint64_t dst, const void* src, size_t n);
+bool guest_zero(uint64_t lo, uint64_t len);  // MADV_ZERO; false if the range is not all mapped
 // --probe ADDR[:HITS[:REG:OFF[:OFF2]]] (hex address and offsets): log the registers when guest code reaches ADDR (in the programs
 // --only names, or all). probes_arm() plants them once the image is mapped.
 // Logs the return addresses of the guest frames from the frame record at fp outwards.

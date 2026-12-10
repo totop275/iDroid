@@ -599,6 +599,31 @@ bool guest_write(uint64_t dst, const void* src, size_t n) {
   return true;
 }
 
+// Makes [lo, lo+len) read as zeroes: whole host pages are dropped (private anonymous memory
+// comes back zero), the rest is cleared by hand. False if the range is not all mapped.
+bool guest_zero(uint64_t lo, uint64_t len) {
+  sigjmp_buf jb;
+  sigjmp_buf* outer = g_tls_recover;
+  if (sigsetjmp(jb, 0)) {
+    g_tls_recover = outer;
+    return false;
+  }
+  g_tls_recover = &jb;
+  uint64_t hi = lo + len;
+  uint64_t plo = (lo + 4095) & ~4095ull, phi = hi & ~4095ull;
+  if (plo < phi) {
+    if (madvise(reinterpret_cast<void*>(plo), phi - plo, MADV_DONTNEED) != 0 ||
+        *reinterpret_cast<volatile uint8_t*>(plo) != 0)
+      memset(reinterpret_cast<void*>(plo), 0, phi - plo);
+    memset(reinterpret_cast<void*>(lo), 0, plo - lo);
+    memset(reinterpret_cast<void*>(phi), 0, hi - phi);
+  } else {
+    memset(reinterpret_cast<void*>(lo), 0, len);
+  }
+  g_tls_recover = outer;
+  return true;
+}
+
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   auto* uc = static_cast<ucontext_t*>(ctx);
   uint64_t pc = uc->uc_mcontext.pc;
