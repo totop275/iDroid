@@ -97,7 +97,13 @@ jobs:
               # deployment target is only a floor), so build against what there is, with its floor.
               echo "::warning::the iOS SDK is $v, not 27: building with a deployment target of $v (set XCODE_VERSION/MAC_RUNNER for a runner with Xcode 27)"
               sed -i '' "s/version-min=27\.0/version-min=$v/" scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh
-              echo "IOS_MIN=$v" >> "$GITHUB_ENV";;
+              echo "IOS_MIN=$v" >> "$GITHUB_ENV"
+              # The iOS SDK before 27 lacks CoreAudio/AudioServerPlugIn.h (the speaker driver is a
+              # plug-in for it). It is only declarations, so take it from the macOS SDK, searched last.
+              mac=$(xcrun --sdk macosx --show-sdk-path)
+              mkdir -p "$RUNNER_TEMP/shim"
+              ln -sfn "$mac/System/Library/Frameworks/CoreAudio.framework/Headers" "$RUNNER_TEMP/shim/CoreAudio"
+              echo "CPATH=$RUNNER_TEMP/shim" >> "$GITHUB_ENV";;
           esac
       - name: Sources for the Metal bundle (reims-vgpu at its pinned commit, patched)
         run: scripts/gpu-sources.sh
