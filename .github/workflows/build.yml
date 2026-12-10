@@ -1,24 +1,23 @@
 # The same APK as apk.yml (every part: ikernel, fwprep, the GPU path, the speaker's driver, the
-# IPA installer and the DNS bridge), for a fork that has no `xcode-27` runner and wants to spend
-# few macOS minutes. Only what links against the iOS SDK runs on a Mac, and only when its
-# sources changed; everything else is on Linux:
+# IPA installer and the DNS bridge), for a fork that has no `xcode-27` runner.
 #
-#   plan      (linux)  asks the caches whether the iOS parts and the GPU library exist for these sources
-#   ios-parts (macOS)  only on a miss: speaker driver, IPA installer, DNS bridge, Metal bundle; cached
-#   gpu-lib   (linux)  only on a miss: reims-vgpu for Android (Rust); cached
-#   apk       (linux)  gpu-host, ikernel, fwprep and the APK
+# The parts that link against the iOS SDK (the Metal bundle, the speaker driver, the installer,
+# the DNS bridge) need Xcode 27, which GitHub's runners do not have: built with an older SDK the
+# Metal bundle lacks iOS 27's Metal and iOS then finds no GPU ("Software renderer is unsupported").
+# So they are taken from the upstream project's release (UPSTREAM_IOS_TAG, built there with
+# Xcode 27); they are iOS-side binaries of unchanged sources. Everything else is built here, on
+# Linux: ikernel, gpu-host, the GPU library (cached) and the app.
 #
-# The cache keys hash what each piece is built from (the pinned upstream commits, gpu/patches,
-# guest/, the build scripts), so a push that only touches the kernel or the app costs no Mac
-# time at all. If an iOS part cannot be built the APK is still made without it (the job
-# summary says which), so a failing Mac job does not stop the Linux build.
+#   plan     asks the cache whether the GPU library exists for these sources
+#   gpu-lib  only on a miss: reims-vgpu for Android (Rust); cached
+#   apk      the iOS parts from the release, gpu-host, ikernel, fwprep, the APK
 #
-# Variables (Settings > Secrets and variables > Actions > Variables), all optional:
-#   MAC_RUNNER     the macOS runner label (default macos-latest)
-#   XCODE_VERSION  what setup-xcode selects (default latest-stable). The firmware is iOS 27 and the
-#                  scripts build for 27.0: an Xcode whose iOS SDK is older may not compile them.
+# Variable UPSTREAM_IOS_TAG (Settings > Secrets and variables > Actions > Variables): which
+# upstream release to take the iOS parts from (default v0.3). Its Metal bundle must speak the
+# same wire version as gpu-host (the wire-version-N file in it).
 # Secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs every build with one key, so a
 # build installs over the last one; without it each APK has its own key (uninstall first).
+# Secret LOG_UPLOAD_TOKEN is the app's token for sending logs (tools/logserver).
 name: build
 
 on:
@@ -29,8 +28,8 @@ on:
     paths-ignore: ['site/**', '**/*.md', 'LICENSE', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
     inputs:
-      rebuild_ios_gpu:
-        description: 'Ignore the caches: build the iOS parts and the GPU library again'
+      rebuild_gpu:
+        description: 'Ignore the cache: build the GPU library again'
         type: boolean
         default: false
 
@@ -48,9 +47,7 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
-      ios: ${{ steps.ios.outputs.cache-hit }}
       lib: ${{ steps.lib.outputs.cache-hit }}
-      ios_key: ${{ steps.keys.outputs.ios }}
       lib_key: ${{ steps.keys.outputs.lib }}
     steps:
       - uses: actions/checkout@v7
@@ -58,77 +55,14 @@ jobs:
       - id: keys
         run: |
           h() { git ls-files "$@" | sort | xargs cat | sha256sum | cut -c1-20; }
-          echo "ios=ios-parts-v1-$(h guest gpu/bundle gpu/patches gpu/env.sh scripts/gpu-sources.sh scripts/build-gpu.sh scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh)" >> "$GITHUB_OUTPUT"
           echo "lib=gpu-lib-v1-ndk${NDK_VERSION%%.*}-$(h gpu/patches gpu/env.sh scripts/gpu-sources.sh scripts/build-gpu.sh)" >> "$GITHUB_OUTPUT"
-      - id: ios
-        if: ${{ !inputs.rebuild_ios_gpu }}
-        uses: actions/cache/restore@v6
-        with:
-          path: build/ios-parts.tar
-          key: ${{ steps.keys.outputs.ios }}
-          lookup-only: true
-          enableCrossOsArchive: true
       - id: lib
-        if: ${{ !inputs.rebuild_ios_gpu }}
+        if: ${{ !inputs.rebuild_gpu }}
         uses: actions/cache/restore@v6
         with:
           path: build/gpu/dist
           key: ${{ steps.keys.outputs.lib }}
           lookup-only: true
-
-  ios-parts:
-    needs: plan
-    if: ${{ needs.plan.outputs.ios != 'true' }}
-    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: ${{ vars.XCODE_VERSION || 'latest-stable' }}
-      - name: iOS SDK
-        run: |
-          v=$(xcrun --sdk iphoneos --show-sdk-version)
-          echo "iOS SDK $v" | tee -a "$GITHUB_STEP_SUMMARY"
-          case "$v" in
-            27*|28*|29*) ;;
-            *)
-              # Hosted runners have no Xcode 27. The code runs on the iOS 27 firmware either way (the
-              # deployment target is only a floor), so build against what there is, with its floor.
-              echo "::warning::the iOS SDK is $v, not 27: building with a deployment target of $v (set XCODE_VERSION/MAC_RUNNER for a runner with Xcode 27)"
-              sed -i '' "s/version-min=27\.0/version-min=$v/" scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh
-              echo "IOS_MIN=$v" >> "$GITHUB_ENV"
-              # The iOS SDK before 27 lacks CoreAudio/AudioServerPlugIn.h (the speaker driver is a
-              # plug-in for it). It is only declarations, so take it from the macOS SDK, searched last.
-              mac=$(xcrun --sdk macosx --show-sdk-path)
-              mkdir -p "$RUNNER_TEMP/shim"
-              ln -sfn "$mac/System/Library/Frameworks/CoreAudio.framework/Headers" "$RUNNER_TEMP/shim/CoreAudio"
-              echo "CPATH=$RUNNER_TEMP/shim" >> "$GITHUB_ENV";;
-          esac
-      - name: Sources for the Metal bundle (reims-vgpu at its pinned commit, patched)
-        run: scripts/gpu-sources.sh
-      - name: Speaker driver, IPA installer, DNS bridge
-        run: |
-          # Each part on its own: one that fails is named, with its first errors as annotations
-          # (readable without opening the log), and the others still build.
-          rc=0
-          for p in audio installer dns; do
-            if ! scripts/build-$p.sh > "build-$p.log" 2>&1; then
-              rc=1
-              echo "::error title=build-$p failed::$(grep -m6 -E 'error|Error|fatal|not found|No such' "build-$p.log" | tr '\n' '|' | cut -c1-900)"
-              tail -n 25 "build-$p.log"
-            fi
-          done
-          exit $rc
-      - name: Metal bundle
-        run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
-      - name: Pack
-        run: tar -cf build/ios-parts.tar build/guest-audio build/guest-installer build/guest-dns build/gpu/bundle/reims-graphics.bundle
-      - uses: actions/cache/save@v6
-        with:
-          path: build/ios-parts.tar
-          key: ${{ needs.plan.outputs.ios_key }}
-          enableCrossOsArchive: true
 
   gpu-lib:
     needs: plan
@@ -167,8 +101,8 @@ jobs:
           key: ${{ needs.plan.outputs.lib_key }}
 
   apk:
-    needs: [plan, ios-parts, gpu-lib]
-    # Also when a job before it was skipped (its cache was there) or failed (the APK then lacks that part).
+    needs: [plan, gpu-lib]
+    # Also when gpu-lib was skipped (its cache was there) or failed (the APK then lacks the GPU).
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -213,21 +147,30 @@ jobs:
           fi
 
       # (A miss is not an error here: the APK is then made without that part.)
-      - id: ios
-        uses: actions/cache/restore@v6
-        with:
-          path: build/ios-parts.tar
-          key: ${{ needs.plan.outputs.ios_key }}
-          enableCrossOsArchive: true
+      - name: iOS parts, from the upstream release (built with Xcode 27)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ vars.UPSTREAM_IOS_TAG || 'v0.3' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/up" && cd "$RUNNER_TEMP/up"
+          gh release download "$TAG" -R tiann/iDroid -p '*.apk'
+          unzip -q ./*.apk 'assets/gpu/*' 'assets/audio/*' 'assets/daemons/*'
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p build/gpu/bundle build/guest-audio build/guest-installer build/guest-dns
+          cp -R "$RUNNER_TEMP/up/assets/gpu/reims-graphics.bundle" build/gpu/bundle/
+          cp -R "$RUNNER_TEMP/up/assets/audio/iDroidAudio.driver" build/guest-audio/
+          cp "$RUNNER_TEMP/up/assets/daemons/idroid-installd" build/guest-installer/
+          cp "$RUNNER_TEMP/up/assets/daemons/idroid-dns" build/guest-dns/
+          ls build/gpu/bundle/reims-graphics.bundle
+
       - id: lib
         uses: actions/cache/restore@v6
         with:
           path: build/gpu/dist
           key: ${{ needs.plan.outputs.lib_key }}
 
-      - name: iOS parts, and gpu-host against the library
+      - name: gpu-host against the library
         run: |
-          if [ "${{ steps.ios.outputs.cache-hit }}" = true ]; then tar -xf build/ios-parts.tar; fi
           if [ "${{ steps.lib.outputs.cache-hit }}" = true ]; then
             scripts/gpu-sources.sh   # (the headers gpu-host builds against)
             scripts/build-gpu.sh host
