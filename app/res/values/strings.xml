@@ -153,6 +153,9 @@
     <string name="settings_debug">Debug logging</string>
     <string name="settings_debug_on">On: ikernel logs what iOS asks for that is missing (next start of iOS). Tap to turn off</string>
     <string name="settings_debug_off">Off. Tap to turn on (next start of iOS), then use Send logs</string>
+    <string name="settings_stacks">Capture widget stacks</string>
+    <string name="settings_stacks_detail">With a widget showing blank: tap, wait 15 seconds, then Send logs</string>
+    <string name="stacks_done">Asked %1$d iOS processes. Wait 15 seconds, then send the logs.</string>
     <string name="logs_collecting">Collecting the logs…</string>
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_about">About</string>
