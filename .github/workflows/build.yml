@@ -90,7 +90,15 @@ jobs:
         run: |
           v=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $v" | tee -a "$GITHUB_STEP_SUMMARY"
-          case "$v" in 27*|28*|29*) ;; *) echo "::warning::the iOS SDK is $v; the scripts build for iOS 27.0 and may not compile (set the XCODE_VERSION variable)";; esac
+          case "$v" in
+            27*|28*|29*) ;;
+            *)
+              # Hosted runners have no Xcode 27. The code runs on the iOS 27 firmware either way (the
+              # deployment target is only a floor), so build against what there is, with its floor.
+              echo "::warning::the iOS SDK is $v, not 27: building with a deployment target of $v (set XCODE_VERSION/MAC_RUNNER for a runner with Xcode 27)"
+              sed -i '' "s/version-min=27\.0/version-min=$v/" scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh
+              echo "IOS_MIN=$v" >> "$GITHUB_ENV";;
+          esac
       - name: Sources for the Metal bundle (reims-vgpu at its pinned commit, patched)
         run: scripts/gpu-sources.sh
       - name: Speaker driver, IPA installer, DNS bridge
