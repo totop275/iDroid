@@ -58,17 +58,29 @@ final class LogShare {
         return zip;
     }
 
-    /** This app's processes (iOS's are ikernel processes of it): pid, state, wait channel, age, name. */
+    /** This app's processes (iOS's are ikernel processes of it): pid, state, wait channel, age, name (comm: iOS's). */
     static String processes() {
         StringBuilder s = new StringBuilder();
         try {
-            Process p = new ProcessBuilder("ps", "-o", "pid=,stat=,wchan=,etime=,args=", "-u",
+            Process p = new ProcessBuilder("ps", "-o", "pid=,stat=,wchan=,etime=", "-u",
                     String.valueOf(android.os.Process.myUid())).redirectErrorStream(true).start();
+            StringBuilder raw = new StringBuilder();
             try (InputStream in = p.getInputStream()) {
                 byte[] buf = new byte[8192];
-                for (int n; (n = in.read(buf)) > 0; ) s.append(new String(buf, 0, n, "UTF-8"));
+                for (int n; (n = in.read(buf)) > 0; ) raw.append(new String(buf, 0, n, "UTF-8"));
             } finally {
                 p.destroy();
+            }
+            for (String line : raw.toString().split("\n")) {
+                line = line.trim();
+                int sp = line.indexOf(' ');
+                if (sp <= 0) continue;
+                String comm = "";
+                try (java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.FileReader("/proc/" + line.substring(0, sp) + "/comm"))) {
+                    comm = String.valueOf(r.readLine());
+                } catch (IOException ignored) { }
+                s.append(line).append("  ").append(comm).append('\n');
             }
         } catch (IOException e) {
             s.append("ps did not run: ").append(e).append('\n');
