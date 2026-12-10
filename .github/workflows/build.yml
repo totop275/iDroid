@@ -1,0 +1,267 @@
+# The same APK as apk.yml (every part: ikernel, fwprep, the GPU path, the speaker's driver, the
+# IPA installer and the DNS bridge), for a fork that has no `xcode-27` runner and wants to spend
+# few macOS minutes. Only what links against the iOS SDK runs on a Mac, and only when its
+# sources changed; everything else is on Linux:
+#
+#   plan      (linux)  asks the caches whether the iOS parts and the GPU library exist for these sources
+#   ios-parts (macOS)  only on a miss: speaker driver, IPA installer, DNS bridge, Metal bundle; cached
+#   gpu-lib   (linux)  only on a miss: reims-vgpu for Android (Rust); cached
+#   apk       (linux)  gpu-host, ikernel, fwprep and the APK
+#
+# The cache keys hash what each piece is built from (the pinned upstream commits, gpu/patches,
+# guest/, the build scripts), so a push that only touches the kernel or the app costs no Mac
+# time at all. If an iOS part cannot be built the APK is still made without it (the job
+# summary says which), so a failing Mac job does not stop the Linux build.
+#
+# Variables (Settings > Secrets and variables > Actions > Variables), all optional:
+#   MAC_RUNNER     the macOS runner label (default macos-latest)
+#   XCODE_VERSION  what setup-xcode selects (default latest-stable). The firmware is iOS 27 and the
+#                  scripts build for 27.0: an Xcode whose iOS SDK is older may not compile them.
+# Secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs every build with one key, so a
+# build installs over the last one; without it each APK has its own key (uninstall first).
+name: build
+
+on:
+  push:
+    paths-ignore: ['site/**', '**/*.md', 'LICENSE', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['site/**', '**/*.md', 'LICENSE', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
+  workflow_dispatch:
+    inputs:
+      rebuild_ios_gpu:
+        description: 'Ignore the caches: build the iOS parts and the GPU library again'
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      ios: ${{ steps.ios.outputs.cache-hit }}
+      lib: ${{ steps.lib.outputs.cache-hit }}
+      ios_key: ${{ steps.keys.outputs.ios }}
+      lib_key: ${{ steps.keys.outputs.lib }}
+    steps:
+      - uses: actions/checkout@v7
+      # Bumping the v1 drops the caches.
+      - id: keys
+        run: |
+          h() { git ls-files "$@" | sort | xargs cat | sha256sum | cut -c1-20; }
+          echo "ios=ios-parts-v1-$(h guest gpu/bundle gpu/patches gpu/env.sh scripts/gpu-sources.sh scripts/build-gpu.sh scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh)" >> "$GITHUB_OUTPUT"
+          echo "lib=gpu-lib-v1-ndk${NDK_VERSION%%.*}-$(h gpu/patches gpu/env.sh scripts/gpu-sources.sh scripts/build-gpu.sh)" >> "$GITHUB_OUTPUT"
+      - id: ios
+        if: ${{ !inputs.rebuild_ios_gpu }}
+        uses: actions/cache/restore@v6
+        with:
+          path: build/ios-parts.tar
+          key: ${{ steps.keys.outputs.ios }}
+          lookup-only: true
+          enableCrossOsArchive: true
+      - id: lib
+        if: ${{ !inputs.rebuild_ios_gpu }}
+        uses: actions/cache/restore@v6
+        with:
+          path: build/gpu/dist
+          key: ${{ steps.keys.outputs.lib }}
+          lookup-only: true
+
+  ios-parts:
+    needs: plan
+    if: ${{ needs.plan.outputs.ios != 'true' }}
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ vars.XCODE_VERSION || 'latest-stable' }}
+      - name: iOS SDK
+        run: |
+          v=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $v" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$v" in 27*|28*|29*) ;; *) echo "::warning::the iOS SDK is $v; the scripts build for iOS 27.0 and may not compile (set the XCODE_VERSION variable)";; esac
+      - name: Sources for the Metal bundle (reims-vgpu at its pinned commit, patched)
+        run: scripts/gpu-sources.sh
+      - name: Speaker driver, IPA installer, DNS bridge
+        run: |
+          scripts/build-audio.sh
+          scripts/build-installer.sh
+          scripts/build-dns.sh
+      - name: Metal bundle
+        run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
+      - name: Pack
+        run: tar -cf build/ios-parts.tar build/guest-audio build/guest-installer build/guest-dns build/gpu/bundle/reims-graphics.bundle
+      - uses: actions/cache/save@v6
+        with:
+          path: build/ios-parts.tar
+          key: ${{ needs.plan.outputs.ios_key }}
+          enableCrossOsArchive: true
+
+  gpu-lib:
+    needs: plan
+    if: ${{ needs.plan.outputs.lib != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Android NDK
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Sources
+        run: scripts/gpu-sources.sh
+      # The crates' downloads and builds, for a rebuild after a patch changes only a little.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu/target
+          key: cargo-gpu-${{ hashFiles('gpu/patches/*') }}
+          restore-keys: cargo-gpu-
+      - name: Rust toolchain (the one rust-toolchain.toml names) and the Android target
+        working-directory: work/src/reims-vgpu
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+      - name: reims-vgpu for Android arm64
+        run: scripts/build-gpu.sh lib
+      - uses: actions/cache/save@v6
+        with:
+          path: build/gpu/dist
+          key: ${{ needs.plan.outputs.lib_key }}
+
+  apk:
+    needs: [plan, ios-parts, gpu-lib]
+    # Also when a job before it was skipped (its cache was there) or failed (the APK then lacks that part).
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LC_ALL: C.UTF-8
+      JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # all of the history and its tags: the app's version (scripts/build-apk.sh)
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: Android SDK pieces
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake
+
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          mkdir -p build
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 --decode > build/debug.keystore
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
+          else
+            echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
+          fi
+
+      # (A miss is not an error here: the APK is then made without that part.)
+      - id: ios
+        uses: actions/cache/restore@v6
+        with:
+          path: build/ios-parts.tar
+          key: ${{ needs.plan.outputs.ios_key }}
+          enableCrossOsArchive: true
+      - id: lib
+        uses: actions/cache/restore@v6
+        with:
+          path: build/gpu/dist
+          key: ${{ needs.plan.outputs.lib_key }}
+
+      - name: iOS parts, and gpu-host against the library
+        run: |
+          if [ "${{ steps.ios.outputs.cache-hit }}" = true ]; then tar -xf build/ios-parts.tar; fi
+          if [ "${{ steps.lib.outputs.cache-hit }}" = true ]; then
+            scripts/gpu-sources.sh   # (the headers gpu-host builds against)
+            scripts/build-gpu.sh host
+          fi
+
+      - name: ikernel
+        run: scripts/build.sh
+
+      - name: APK
+        run: |
+          scripts/build-apk.sh | tee build/apk.log
+          NAME=iDroid-${GITHUB_REF_NAME//\//-}
+          [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
+          mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
+          (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          # What build-apk.sh had to leave out says what the APK lacks.
+          if grep '^build-apk.sh: no' build/apk.log > build/missing.txt; then
+            { echo "### Missing from this APK"; sed 's/^build-apk.sh: /- /' build/missing.txt; } >> "$GITHUB_STEP_SUMMARY"
+            [[ "$GITHUB_REF" != refs/tags/* ]] || { echo "::error::a release needs every part"; exit 1; }
+          else
+            echo "Every part is in this APK." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: out/
+          if-no-files-found: error
+
+      # With debug information, for scripts/sym.sh and llvm-addr2line on a log's host frames.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ikernel-symbols
+          path: build/android/ikernel
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          pattern: iDroid-*
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG=$GITHUB_REF_NAME
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/*.apk --clobber
+          else
+            gh release create "$TAG" out/*.apk --title "iDroid ${TAG#v}" --latest --generate-notes --verify-tag
+          fi
