@@ -1360,19 +1360,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // on it). Whole host pages inside the range are dropped (anonymous private memory
       // comes back zero); the rest is cleared by hand.
       if (a[2] == 11 && a[1]) {
-        uint64_t lo = a[0], hi = a[0] + a[1];
+        uint64_t lo = a[0];
         if (!vm::range_in_guest(lo, a[1])) return Sys::fail(d::EINVAL_);
         memobj::prepare_write(lo, a[1]);
-        uint64_t plo = (lo + 4095) & ~4095ull, phi = hi & ~4095ull;
-        if (plo < phi) {
-          if (madvise(reinterpret_cast<void*>(plo), phi - plo, MADV_DONTNEED) != 0 ||
-              *reinterpret_cast<volatile uint8_t*>(plo) != 0)
-            memset(reinterpret_cast<void*>(plo), 0, phi - plo);
-          memset(reinterpret_cast<void*>(lo), 0, plo - lo);
-          memset(reinterpret_cast<void*>(phi), 0, hi - phi);
-        } else {
-          memset(reinterpret_cast<void*>(lo), 0, a[1]);
-        }
+        if (!guest_zero(lo, a[1])) return Sys::fail(d::ENOMEM_);  // (part of the range is not mapped)
       }
       // MADV_FREE (5), MADV_FREE_REUSABLE (7): the contents are not needed any more (how
       // malloc gives freed pages back). Linux's MADV_FREE is the same promise: the pages
