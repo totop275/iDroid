@@ -16,8 +16,16 @@ namespace idroid::shm {
 void init();
 
 // Allocation from the arena (zeroed). Thread- and process-safe.
-void* alloc(size_t size);
+void* alloc(size_t size);  // aborts the process if the arena is exhausted
+// As alloc, but returns nullptr instead (for sizes that come from a guest).
+void* try_alloc(size_t size);
 void free(void* p);
+struct Stats {
+  uint64_t arena;      // virtual size of the arena
+  uint64_t bump;       // bytes handed out at least once
+  uint64_t free_runs;  // of those, free page runs (large blocks) ready for reuse
+};
+Stats stats();
 // Zeroes [p, p+len) of arena memory, giving whole pages back to the system.
 void zero(void* p, size_t len);
 template <typename T>
