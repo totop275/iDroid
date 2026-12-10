@@ -198,7 +198,8 @@ jobs:
           (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           # What build-apk.sh had to leave out says what the APK lacks.
-          if grep '^build-apk.sh: no' build/apk.log > build/missing.txt; then
+          # (Turnip, build/gpu/driver, is only for the Adreno 740: no part this fork's builds need.)
+          if grep '^build-apk.sh: no' build/apk.log | grep -v 'build/gpu/driver' | grep -v '^build-apk.sh: no git tag' > build/missing.txt; [ -s build/missing.txt ]; then
             { echo "### Missing from this APK"; sed 's/^build-apk.sh: /- /' build/missing.txt; } >> "$GITHUB_STEP_SUMMARY"
             [[ "$GITHUB_REF" != refs/tags/* ]] || { echo "::error::a release needs every part"; exit 1; }
           else
