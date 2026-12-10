@@ -134,6 +134,9 @@
     <string name="settings_logs_send">Send logs to the developer</string>
     <string name="settings_logs_send_detail">Uploads the same ZIP over the internet, for debugging</string>
     <string name="logs_sent">Sent. Report id: %1$s</string>
+    <string name="settings_gpu">Draw with the GPU</string>
+    <string name="settings_gpu_on">On. Tap to turn off (takes effect at the next start of iOS)</string>
+    <string name="settings_gpu_off">Off, iOS draws on the CPU. Tap to turn on (takes effect at the next start of iOS)</string>
     <string name="logs_collecting">Collecting the logs…</string>
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_about">About</string>

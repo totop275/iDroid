@@ -145,6 +145,14 @@ public final class SettingsActivity extends Activity {
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs(false));
         row(g, getString(R.string.settings_logs_send), getString(R.string.settings_logs_send_detail), v -> shareLogs(true));
         if (collecting) logsDetail.setText(R.string.logs_collecting);
+        // GPU drawing on or off, from the next boot of iOS (a file no-gpu beside the root: Gpu.start).
+        final java.io.File noGpu = new java.io.File(Kernel.home(this), "no-gpu");
+        row(g, getString(R.string.settings_gpu),
+                getString(noGpu.exists() ? R.string.settings_gpu_off : R.string.settings_gpu_on), v -> {
+                    if (noGpu.exists()) noGpu.delete();
+                    else try { noGpu.createNewFile(); } catch (IOException ignored) { }
+                    render();
+                });
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
