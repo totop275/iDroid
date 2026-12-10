@@ -150,6 +150,9 @@
     <string name="settings_gpu">Draw with the GPU</string>
     <string name="settings_gpu_on">On. Tap to turn off (takes effect at the next start of iOS)</string>
     <string name="settings_gpu_off">Off, iOS draws on the CPU. Tap to turn on (takes effect at the next start of iOS)</string>
+    <string name="settings_debug">Debug logging</string>
+    <string name="settings_debug_on">On: ikernel logs what iOS asks for that is missing (next start of iOS). Tap to turn off</string>
+    <string name="settings_debug_off">Off. Tap to turn on (next start of iOS), then use Send logs</string>
     <string name="logs_collecting">Collecting the logs…</string>
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_about">About</string>

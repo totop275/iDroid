@@ -165,6 +165,15 @@ public final class SettingsActivity extends Activity {
                     else try { noGpu.createNewFile(); } catch (IOException ignored) { }
                     render();
                 });
+        // Debug logging, from the next boot of iOS: ikernel.args (Kernel.lines) names what ikernel logs
+        // that is missing (a call or a service it does not have), for a report.
+        final java.io.File args = new java.io.File(Kernel.home(this), "ikernel.args");
+        row(g, getString(R.string.settings_debug),
+                getString(args.exists() ? R.string.settings_debug_on : R.string.settings_debug_off), v -> {
+                    if (args.exists()) args.delete();
+                    else try (java.io.FileWriter w = new java.io.FileWriter(args)) { w.write("--log\nmissing\n"); } catch (IOException ignored) { }
+                    render();
+                });
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
