@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   build:
+    if: github.repository == 'tiann/iDroid'
     runs-on: xcode-27
     timeout-minutes: 120
     env:
