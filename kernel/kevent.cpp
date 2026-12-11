@@ -276,8 +276,7 @@ void port_ready(uint64_t cookie) {
   // From the IPC watcher thread: do not call back into the IPC layer here.
   KevHold h;
   int i = static_cast<int>(cookie);
-  if (i < 0 || i >= kMaxKnotes) return;
-  if (log_on(Log::kTrap)) {
+  if (log_on(Log::kTrap) && i >= 0 && i < kMaxKnotes) {
     Knote& k = g_knotes[i];
     Kq& q = g_kqs[k.kq];
     logf("  port ready: knote %d used %d ident %#llx filter %d enabled %d flags %#x kq %d wl %#llx servicing %d (port %#x) requested %d owner %#x",

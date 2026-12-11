@@ -85,14 +85,6 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
 // Installs the signal handlers (process-wide) and the seccomp filter that traps every
 // `svc` issued from the guest range (inherited by new threads and forks).
 void install_signal_handlers();
-
-// Copies n bytes from guest memory at `src` into `dst` (kernel memory). Returns false,
-// copying what it could, if the guest address is not readable: the fault is caught
-// instead of ending the process, as XNU's copyin returns EFAULT.
-bool guest_read(void* dst, uint64_t src, size_t n);
-// The same into guest memory.
-bool guest_write(uint64_t dst, const void* src, size_t n);
-bool guest_zero(uint64_t lo, uint64_t len);  // MADV_ZERO; false if the range is not all mapped
 // --probe ADDR[:HITS[:REG:OFF[:OFF2]]] (hex address and offsets): log the registers when guest code reaches ADDR (in the programs
 // --only names, or all). probes_arm() plants them once the image is mapped.
 // Logs the return addresses of the guest frames from the frame record at fp outwards.

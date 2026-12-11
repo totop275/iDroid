@@ -165,59 +165,14 @@ int guest_env(const char* gpath, const char** out) {
   return n;
 }
 
-// A copy of the C string at guest address `addr`, or nullptr if it is not readable (the
-// caller answers EFAULT) or longer than a program's whole argument area.
-char* guest_strdup(uint64_t addr) {
-  constexpr size_t kMax = 1u << 20;
-  size_t cap = 256, len = 0;
-  char* out = static_cast<char*>(malloc(cap));
-  if (!out) return nullptr;
-  while (len < kMax) {
-    // Never across a page boundary in one read: the next page may be the unmapped one.
-    size_t chunk = 4096 - ((addr + len) & 4095);
-    if (chunk > 256) chunk = 256;
-    if (len + chunk + 1 > cap) {
-      cap *= 2;
-      char* grown = static_cast<char*>(realloc(out, cap));
-      if (!grown) break;
-      out = grown;
-    }
-    if (!guest_read(out + len, addr + len, chunk)) break;
-    if (memchr(out + len, 0, chunk)) return out;  // found its end
-    len += chunk;
-  }
-  free(out);
-  return nullptr;
-}
-
-void free_strings(char** v) {
-  if (!v) return;
-  for (char** s = v; *s; ++s) free(*s);
-  free(v);
-}
-
 // `extra`: strings appended to the copy (--guest-env, for every program's environment).
-// Returns nullptr (and frees what it had) when the array or one of its strings cannot be
-// read or memory runs out; *err then holds the errno for the guest.
-char** copy_strings(uint64_t arr, int* err, const char* const* extra = nullptr, int nextra = 0) {
+char** copy_strings(uint64_t arr, const char* const* extra = nullptr, int nextra = 0) {
+  const uint64_t* v = reinterpret_cast<const uint64_t*>(arr);
   size_t n = 0;
-  uint64_t item = 0;
-  while (arr) {
-    if (!guest_read(&item, arr + n * 8, 8)) { *err = 14; return nullptr; }  // EFAULT
-    if (!item) break;
-    if (++n > (1u << 20)) { *err = 7; return nullptr; }                    // E2BIG
-  }
+  while (v && v[n]) ++n;
   char** r = static_cast<char**>(calloc(n + nextra + 1, sizeof(char*)));
-  if (!r) { *err = 12; return nullptr; }                                    // ENOMEM
-  for (size_t i = 0; i < n; ++i) {
-    guest_read(&item, arr + i * 8, 8);
-    r[i] = guest_strdup(item);
-    if (!r[i]) { free_strings(r); *err = 14; return nullptr; }
-  }
-  for (int i = 0; i < nextra; ++i) {
-    r[n + i] = strdup(extra[i]);
-    if (!r[n + i]) { free_strings(r); *err = 12; return nullptr; }
-  }
+  for (size_t i = 0; i < n; ++i) r[i] = strdup(reinterpret_cast<const char*>(v[i]));
+  for (int i = 0; i < nextra; ++i) r[n + i] = strdup(extra[i]);
   return r;
 }
 
@@ -500,16 +455,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   (void)sigmask;
   bool setexec = flags & 0x40;
-  int cerr = 0;
-  char** argv = copy_strings(a[3], &cerr);
+  char** argv = copy_strings(a[3]);
   const char* added[17];
   const int nadded = guest_env(gpath, added);
-  char** envp = argv ? copy_strings(a[4], &cerr, added, nadded) : nullptr;
-  if (!argv || !envp) {
-    free_strings(argv);
-    free_strings(envp);
-    return trap::Sys::fail(d::err(cerr));
-  }
+  char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
     // Fallback when launchd/runningboardd passes the app's Data container via
     // CFFIXED_USER_HOME or HOME without sandbox_spawnattrs_setcontainer.
@@ -737,16 +686,10 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
-  int cerr = 0;
-  char** argv = copy_strings(a[1], &cerr);
+  char** argv = copy_strings(a[1]);
   const char* added[17];
   const int nadded = guest_env(gpath, added);
-  char** envp = argv ? copy_strings(a[2], &cerr, added, nadded) : nullptr;
-  if (!argv || !envp) {
-    free_strings(argv);
-    free_strings(envp);
-    return trap::Sys::fail(d::err(cerr));
-  }
+  char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).
   threads::kill_others();
   threads::reset_after_fork();
