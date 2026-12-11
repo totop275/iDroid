@@ -6,8 +6,13 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include <cstring>
 #include <ctime>
+#include <vector>
 
 #include "darwin.h"
 #include "log.h"
@@ -265,6 +270,104 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
   return write() || (memobj::prepare_write(dst, n) && write());
 }
 
+
+// The host's IPv4 address on the route to the internet (a UDP connect sends nothing), 0 if none.
+uint32_t local_ipv4() {
+  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return 0;
+  sockaddr_in dst{};
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(80);
+  dst.sin_addr.s_addr = htonl(0xc0000201);
+  uint32_t ip = 0;
+  sockaddr_in me{};
+  socklen_t ml = sizeof me;
+  if (connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof dst) == 0 &&
+      getsockname(fd, reinterpret_cast<sockaddr*>(&me), &ml) == 0)
+    ip = me.sin_addr.s_addr;
+  close(fd);
+  return ip;
+}
+
+// sysctl({CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST, 0}): the interfaces and their addresses, which
+// getifaddrs reads. Without it iOS finds no network interface at all and every "is there
+// internet" check (App Store, Network.framework) says no. The same two interfaces as the NECP
+// answers (bsd_net.cpp, kInterfaceIndex): lo0, and en0, the host's connection to the internet.
+std::vector<uint8_t> iflist() {
+  constexpr size_t kIfMsghdr = 112, kIfaMsghdr = 20;
+  struct If { const char* name; uint16_t index; uint32_t flags; uint8_t type; uint32_t mtu; bool lo; };
+  const If ifs[] = {{"lo0", 1, 0x8049, 24, 16384, true}, {"en0", 4, 0x8843, 6, 1500, false}};
+  const uint32_t ip = local_ipv4();
+  std::vector<uint8_t> v;
+  auto put16 = [&](size_t at, uint16_t x) { memcpy(&v[at], &x, 2); };
+  auto put32 = [&](size_t at, uint32_t x) { memcpy(&v[at], &x, 4); };
+  auto sin = [&](uint32_t a) {  // a Darwin sockaddr_in
+    uint8_t b[16] = {16, 2};
+    memcpy(b + 4, &a, 4);
+    v.insert(v.end(), b, b + 16);
+  };
+  for (const If& f : ifs) {
+    uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x04};
+    size_t nlen = strlen(f.name), alen = f.lo ? 0 : 6;
+    size_t sdl = 8 + nlen + alen < 20 ? 20 : 8 + nlen + alen;
+    size_t padded = (sdl + 3) & ~size_t{3};
+    size_t at = v.size();
+    v.resize(at + kIfMsghdr + padded);
+    put16(at, static_cast<uint16_t>(kIfMsghdr + padded));
+    v[at + 2] = 5;     // RTM_VERSION
+    v[at + 3] = 0xe;   // RTM_IFINFO
+    put32(at + 4, 0x10);  // RTA_IFP
+    put32(at + 8, f.flags);
+    put16(at + 12, f.index);
+    uint8_t* dd = &v[at + 16];  // struct if_data
+    dd[0] = f.type;
+    dd[3] = static_cast<uint8_t>(alen);
+    dd[4] = alen ? 14 : 0;
+    memcpy(dd + 8, &f.mtu, 4);
+    uint8_t* sd = &v[at + kIfMsghdr];  // struct sockaddr_dl
+    sd[0] = static_cast<uint8_t>(sdl);
+    sd[1] = 18;  // AF_LINK
+    memcpy(sd + 2, &f.index, 2);
+    sd[4] = f.type;
+    sd[5] = static_cast<uint8_t>(nlen);
+    sd[6] = static_cast<uint8_t>(alen);
+    memcpy(sd + 8, f.name, nlen);
+    if (alen) memcpy(sd + 8 + nlen, mac, 6);
+    uint32_t addr = f.lo ? htonl(INADDR_LOOPBACK) : ip;
+    if (!addr) continue;  // en0 with no address: the host has no connection
+    uint32_t mask = htonl(f.lo ? 0xff000000u : 0xffffff00u), brd = addr | ~mask;
+    size_t a0 = v.size();
+    v.resize(a0 + kIfaMsghdr);
+    put16(a0, static_cast<uint16_t>(kIfaMsghdr + 16 * (f.lo ? 2 : 3)));
+    v[a0 + 2] = 5;
+    v[a0 + 3] = 0xc;  // RTM_NEWADDR
+    put32(a0 + 4, 0x4 | 0x20 | (f.lo ? 0 : 0x80));  // RTA_NETMASK, RTA_IFA, RTA_BRD
+    put16(a0 + 12, f.index);
+    sin(mask);
+    sin(addr);
+    if (!f.lo) sin(brd);
+  }
+  return v;
+}
+
+Sys net_iflist(uint64_t oldp, uint64_t oldlenp) {
+  std::vector<uint8_t> list = iflist();
+  uint64_t room = 0;
+  if (oldlenp && !(vm::range_in_guest(oldlenp, 8) && (memcpy(&room, reinterpret_cast<void*>(oldlenp), 8), true))) return Sys::fail(d::EFAULT_);
+  uint64_t need = list.size();
+  if (!oldp) {
+    if (oldlenp && !copy_out(oldlenp, &need, 8)) return Sys::fail(d::EFAULT_);
+    return Sys::ok();
+  }
+  if (need > room) {
+    if (oldlenp) copy_out(oldlenp, &need, 8);
+    return Sys::fail(d::ENOMEM_);
+  }
+  if (!copy_out(oldp, list.data(), list.size())) return Sys::fail(d::EFAULT_);
+  if (oldlenp && !copy_out(oldlenp, &need, 8)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+
 Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
   if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
   constexpr size_t kSize = 648;
@@ -364,6 +467,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     if (!dv.set) return Sys::fail(d::ENOENT_);
     return dyn_read(dv, a[2], a[3]);
   }
+  if (n >= 5 && name[0] == 4 && name[1] == 17 && name[4] == 3 && !a[4]) return net_iflist(a[2], a[3]);
   const Entry* e = by_oid(name, n);
   if (!e) {
     if (n == 4 && name[0] == 1 && name[1] == 14 && name[2] == 1)  // KERN_PROC, KERN_PROC_PID
