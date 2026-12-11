@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v6\n"
+const launchdPruneVersion = "p1-2-v5\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -230,7 +230,8 @@ var launchdDisabledLabels = []string{
 	"com.apple.mediaanalysisd",
 	"com.apple.photoanalysisd",
 
-	// Spotlight / Accessibility / Background indexers (not widgets: chronod is in launchdReenabledLabels).
+	// Widgets / Spotlight / Accessibility / Background indexers.
+	"com.apple.chronod",
 	"com.apple.searchd",
 	"com.apple.AccessibilityUIServer",
 	"com.apple.accessibility.axassetsd",
@@ -260,10 +261,7 @@ var launchdDisabledLabels = []string{
 //   com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
 //   that dictation's availability changed, and asks again each time: a processor kept busy
 //   for as long as iOS runs.
-//   com.apple.chronod: the widgets' host. Without it WidgetRenderer_Default idles for ever and
-//   every widget on the Home Screen is a blank white square.
 var launchdReenabledLabels = []string{
-	"com.apple.chronod",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
 	"com.apple.nanoregistrylaunchd",
@@ -510,17 +508,5 @@ func jobCmd(args []string) error {
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
-	// A root made before the prune changed gets the new prune (from the firmware's own cache)
-	// and the daemons it re-enables, then iDroid's jobs again.
-	if err := pruneLaunchdCache(*root); err != nil {
-		return err
-	}
-	if err := ensureOwnJobs(*root); err != nil {
-		return err
-	}
-	dir := filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")
-	if _, err := os.Stat(dir); err == nil {
-		return disableDaemons(dir)
-	}
-	return nil
+	return ensureOwnJobs(*root)
 }
