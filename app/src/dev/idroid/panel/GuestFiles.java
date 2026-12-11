@@ -92,7 +92,7 @@ final class GuestFiles {
     }
 
     // The version of the prune fwprep did to the job cache (launchdPruneVersion in tools/fwprep/launchd.go).
-    private static final String PRUNE_VERSION = "p1-2-v6\n";
+    private static final String PRUNE_VERSION = "p1-2-v7\n";
 
     // fwprep owns the job cache, which a firmware install replaces.
     private static void daemonJobs(Context c, File root) {

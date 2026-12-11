@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v6\n"
+const launchdPruneVersion = "p1-2-v7\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -230,7 +230,10 @@ var launchdDisabledLabels = []string{
 	"com.apple.mediaanalysisd",
 	"com.apple.photoanalysisd",
 
-	// Spotlight / Accessibility / Background indexers (not widgets: chronod is in launchdReenabledLabels).
+	// Widgets / Spotlight / Accessibility / Background indexers. chronod stays off: with it every
+	// system app's widget extension is started at once (30+ processes), iOS is slow, and
+	// SpringBoard aborted on a nil file URL (seen on a device).
+	"com.apple.chronod",
 	"com.apple.searchd",
 	"com.apple.AccessibilityUIServer",
 	"com.apple.accessibility.axassetsd",
@@ -260,10 +263,7 @@ var launchdDisabledLabels = []string{
 //   com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
 //   that dictation's availability changed, and asks again each time: a processor kept busy
 //   for as long as iOS runs.
-//   com.apple.chronod: the widgets' host. Without it WidgetRenderer_Default idles for ever and
-//   every widget on the Home Screen is a blank white square.
 var launchdReenabledLabels = []string{
-	"com.apple.chronod",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
 	"com.apple.nanoregistrylaunchd",
