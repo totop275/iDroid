@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"os"
@@ -317,4 +318,39 @@ func dataCmd(args []string) error {
 		usage()
 	}
 	return prepareData(*root, *ikernel, *lockscreen)
+}
+
+// ensureSetupPrefs puts back what prepareData writes so that iOS goes straight to the Home
+// Screen (the Setup Assistant has run, no lock screen, a language), where a Data volume
+// lacks it: `fwprep job`, which the app runs when it finds them gone. Nothing that is there
+// is touched, except the Setup Assistant's own file, which the migrators rewrite.
+func ensureSetupPrefs(root string) error {
+	v := filepath.Join(root, "private/var")
+	if _, err := os.Stat(filepath.Join(v, "mobile/Library/Preferences")); err != nil {
+		return nil // no Data volume yet: `fwprep data` will make it
+	}
+	buddy := filepath.Join(v, "mobile/Library/Preferences/com.apple.purplebuddy.plist")
+	if b, err := os.ReadFile(buddy); err != nil || !bytes.Contains(b, []byte("SetupDone")) {
+		if err := writePlist(buddy, map[string]any{
+			"SetupDone": true, "SetupFinishedAllSteps": true, "SetupState": "SetupUsingAssistant", "SetupVersion": 11,
+			"ForceNoBuddy": true, "SetupLastExit": time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), "setupMigratorVersion": 13,
+			"HSA2UpgradeMiniBuddy3Ran": true, "PaymentMiniBuddy4Ran": true, "Language": "en-US", "Locale": "en_US"}); err != nil {
+			return err
+		}
+	}
+	managed := filepath.Join(v, "Managed Preferences/mobile")
+	if err := os.MkdirAll(managed, 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(managed, "com.apple.springboard.plist")); err != nil {
+		if err := writePlist(filepath.Join(managed, "com.apple.springboard.plist"), map[string]any{"SBDontLockEver": true}); err != nil {
+			return err
+		}
+	}
+	// A language, where the user has none (a fresh volume's firmware default is Chinese).
+	global := filepath.Join(v, "mobile/Library/Preferences/.GlobalPreferences.plist")
+	if _, err := os.Stat(global); err != nil {
+		return writePlist(global, map[string]any{"AppleLanguages": []any{"en-US"}, "AppleLocale": "en_US"})
+	}
+	return nil
 }

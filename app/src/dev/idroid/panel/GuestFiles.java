@@ -107,7 +107,12 @@ final class GuestFiles {
                 stamp = new String(readAll(new File(root, "System/Library/xpc/.launchd.pruned")),
                         java.nio.charset.StandardCharsets.ISO_8859_1);
             } catch (IOException ignored) { }
-            if (jobs.contains("dev.idroid.installd") && PRUNE_VERSION.equals(stamp) &&
+            // (Also when the Setup Assistant's or the lock screen's preferences are gone: fwprep puts them back.)
+            File prefs = new File(root, "private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist");
+            boolean prefsOk = !prefs.getParentFile().isDirectory() || (prefs.isFile() &&
+                    new String(readAll(prefs), java.nio.charset.StandardCharsets.ISO_8859_1).contains("SetupDone") &&
+                    new File(root, "private/var/Managed Preferences/mobile/com.apple.springboard.plist").isFile());
+            if (prefsOk && jobs.contains("dev.idroid.installd") && PRUNE_VERSION.equals(stamp) &&
                     jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists()) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {

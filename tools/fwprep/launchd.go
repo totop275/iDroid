@@ -518,6 +518,9 @@ func jobCmd(args []string) error {
 	if err := ensureOwnJobs(*root); err != nil {
 		return err
 	}
+	if err := ensureSetupPrefs(*root); err != nil {
+		return err
+	}
 	dir := filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")
 	if _, err := os.Stat(dir); err == nil {
 		return disableDaemons(dir)
