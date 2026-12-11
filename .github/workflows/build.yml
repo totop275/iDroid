@@ -154,12 +154,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/up" && cd "$RUNNER_TEMP/up"
           gh release download "$TAG" -R tiann/iDroid -p '*.apk'
-          unzip -q ./*.apk 'assets/gpu/*' 'assets/gpu-watch/*' 'assets/camera/*' 'assets/audio/*' 'assets/daemons/*'
+          unzip -q ./*.apk 'assets/gpu/*' 'assets/gpu-watch/*' 'assets/audio/*' 'assets/daemons/*'
           cd "$GITHUB_WORKSPACE"
-          mkdir -p build/gpu/bundle build/gpu/bundle-watch build/camera build/guest-audio build/guest-installer build/guest-dns
+          mkdir -p build/gpu/bundle build/gpu/bundle-watch build/guest-audio build/guest-installer build/guest-dns
           cp -R "$RUNNER_TEMP/up/assets/gpu/reims-graphics.bundle" build/gpu/bundle/
           cp -R "$RUNNER_TEMP/up/assets/gpu-watch/reims-graphics.bundle" build/gpu/bundle-watch/
-          cp "$RUNNER_TEMP/up/assets/camera/ISP.mediacapture" build/camera/
           cp -R "$RUNNER_TEMP/up/assets/audio/iDroidAudio.driver" build/guest-audio/
           cp "$RUNNER_TEMP/up/assets/daemons/idroid-installd" build/guest-installer/
           cp "$RUNNER_TEMP/up/assets/daemons/idroid-dns" build/guest-dns/
@@ -201,7 +200,7 @@ jobs:
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           # What build-apk.sh had to leave out says what the APK lacks.
           # (Turnip, build/gpu/driver, is only for the Adreno 740: no part this fork's builds need.)
-          if grep '^build-apk.sh: no' build/apk.log | grep -v 'build/gpu/driver' | grep -v '^build-apk.sh: no git tag' > build/missing.txt; [ -s build/missing.txt ]; then
+          if grep '^build-apk.sh: no' build/apk.log | grep -v 'build/gpu/driver' | grep -v 'build/camera' | grep -v '^build-apk.sh: no git tag' > build/missing.txt; [ -s build/missing.txt ]; then
             { echo "### Missing from this APK"; sed 's/^build-apk.sh: /- /' build/missing.txt; } >> "$GITHUB_STEP_SUMMARY"
             [[ "$GITHUB_REF" != refs/tags/* ]] || { echo "::error::a release needs every part"; exit 1; }
           else

@@ -315,9 +315,10 @@ final class Gpu {
     private static List<String> options(Context c, File home) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
-        File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile())
-            Collections.addAll(o, "--gpu-not", "cameracaptured");
+        // cameracaptured stays off the GPU in this fork even with the camera provider: on the
+        // Adreno 840 it loads the GPU host's compute queue so that backboardd's calls wait ~1 s a
+        // second, and backboardd then dies on a NSInvalidArgumentException (IOSurfaceSharedEvent).
+        Collections.addAll(o, "--gpu-not", "cameracaptured");
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
